@@ -1,0 +1,15 @@
+const test = require('node:test'), A = require('node:assert'), fs = require('fs'), vm = require('vm'), cr = require('crypto');
+test('sheet adapter: setup, create, read back, photo, formula safety', () => {
+  const props = {}, sheets = {}; let ss;
+  const sheet = name => { const g = []; let nm = name, max = 1000; const s = { g, setName: n => { delete sheets[nm]; nm = n; sheets[n] = s; return s; }, getMaxRows: () => max, insertRowsAfter: (_, n) => max += n, setFrozenRows() {}, getLastRow: () => g.length, appendRow: r => g.push(r),
+    getRange: (r, c, h = 1, w = 1) => { if (r === 'A1:B1') { r = 1; c = 1; w = 2; } if (r === 'A:A') return { createTextFinder: t => ({ matchEntireCell() { return this; }, matchCase() { return this; }, findNext() { const i = g.findIndex(x => x[0] === t); return i < 0 ? null : { getRow: () => i + 1 }; } }) };
+      const R = { setNumberFormat: () => R, setFontWeight: () => R, setValues: v => { v.forEach((row, i) => { g[r - 1 + i] = g[r - 1 + i] || []; row.forEach((x, j) => { A.ok(String(x).length <= 50000); A.ok(!/^=/.test(x)); g[r - 1 + i][c - 1 + j] = x; }); }); return R; }, getValues: () => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => (g[r - 1 + i] || [])[c - 1 + j] ?? '')) }; return R; } }; return sheets[name] = s; };
+  const cache = {}, ctx = vm.createContext({ console, Date, PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperties: o => Object.assign(props, o) }) }, SpreadsheetApp: { create: () => { sheet('Sheet1'); return ss = { getId: () => 'x', getUrl: () => 'u', getSheets: () => [sheets.Sheet1], insertSheet: sheet, getSheetByName: n => sheets[n] }; }, openById: () => ss, flush() {} },
+    Utilities: { DigestAlgorithm: { SHA_256: 1 }, getUuid: () => cr.randomUUID(), computeDigest: (_, t) => [...new Int8Array(cr.createHash('sha256').update(t).digest())] }, CacheService: { getScriptCache: () => ({ get: k => cache[k], put: (k, v) => cache[k] = v }) }, LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) }, ContentService: { MimeType: {}, createTextOutput: t => ({ setMimeType: () => t }) } });
+  vm.runInContext(fs.readFileSync(__dirname + '/../backend/Code.gs', 'utf8'), ctx); ctx.setup();
+  const call = (op, p) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ op, p }) } })), img = 'data:image/jpeg;base64,' + 'A'.repeat(120000);
+  const r = call('createRequest', { kind: 'repair', service: 'ac', name: '=1+1', phone: '+971501234567', area: 'x', desc: '=HYPERLINK("a")', consent: true, photos: [img] }); A.ok(r.ok, r.error);
+  const h = call('home', { homeKey: r.data.homeKey }); A.equal(h.data.requests[0].name, '=1+1'); A.equal(call('photo', { homeKey: r.data.homeKey, photoId: h.data.requests[0].photos[0].id }).data.data, img);
+  A.equal(call('adminAll', { adminKey: 'x' }).ok, false); A.equal(call('adminAll', { adminKey: props.ADMIN_KEY }).data.requests.length, 1); A.equal(call('nope').ok, false);
+  call('message', { homeKey: r.data.homeKey, id: r.data.id, text: 'hi' }); A.equal(sheets.requests.g.length, 2);
+});
